@@ -1,5 +1,6 @@
 import numpy as np
 from scipy.optimize import linprog
+from scipy.optimize import minimize_scalar
 
 def solve_minimax_lp(C):
     """
@@ -47,7 +48,8 @@ def solve_minimax_lp(C):
         A_eq=A_eq,
         b_eq=b_eq,
         bounds=bounds,
-        method="highs"
+        method="highs",
+        options={'tol': 1e-12}
     )
 
     if not res.success:
@@ -59,26 +61,123 @@ def solve_minimax_lp(C):
     return x_opt, t_opt
 
 
-C_2 = [
-    [0.746, 0.941, 0.8719, 0.819, 0.721, 0.7, 0.7],
-    [0.746, 0.71,  0.919, 0.857, 0.738, 0.71, 0.71],
-    [0.746, 0.71,  0.657,   0.92, 0.768, 0.725, 0.725],
-    [0.746, 0.71, 0.657, 0.6, 0.7806, 0.74, 0.74],
-    [0.746, 0.71, 0.657, 0.6, 0.416, 0.83, 0.8],
-    [0.746, 0.71, 0.657, 0.6, 0.416, 0.28, 0.85],
-]
+def compute_l_p(r):
+    """
+    Compute l_p from r_p by minimizing
+    (r - x) / (r - (r-1)/ln(x)) over x in (0, r)
+    """
+    def objective(x):
+        return (r - x) / (r - (r - 1) / np.log(x))
 
-C_3 = [
-    [0.746, 0.941, 0.8719, 0.819, 0.76,  0.721, 0.7],
-    [0.746, 0.71,  0.919, 0.857, 0.786, 0.738, 0.71],
-    [0.746, 0.71,  0.657, 0.92, 0.829,  0.768, 0.725],
-    [0.746, 0.71, 0.657, 0.6, 0.884, 0.7806, 0.74],
-    [0.746, 0.71, 0.657, 0.6, 0.507, 0.886, 0.77],
-    [0.746, 0.71, 0.657, 0.6, 0.507, 0.416, 0.8],
-]
+    res = minimize_scalar(
+        objective,
+        bounds=(1e-12, r - 1e-12),
+        method="bounded"
+    )
+
+    if not res.success:
+        raise RuntimeError("Failed to compute l_p")
+
+    return res.fun
+
+def compute_d_ij(a_i, a_j):
+    """
+    Compute d_{i,j} given a_i and a_j
+    """
+    a_ij = a_j * (1 - a_i) / (a_i * (1 - a_j))
+
+    def objective(x):
+        return 1 + x * (1 - a_ij) * np.log(x)
+
+    res = minimize_scalar(
+        objective,
+        bounds=(1e-12, 1 - 1e-12),
+        method="bounded"
+    )
+
+    if not res.success:
+        raise RuntimeError("Failed to compute d_ij")
+
+    return res.fun
+
+def build_C(r_values):
+    """
+    Build the matrix C from an array of r_p values.
+
+    Parameters
+    ----------
+    r_values : array-like, length R
+
+    Returns
+    -------
+    C : ndarray, shape (R, R+1)
+    l_vals : ndarray, length R
+    """
+    r_values = np.array(r_values)
+    R = len(r_values)
+
+    # Step 1: compute l_p values
+    l_vals = np.array([compute_l_p(r) for r in r_values])
+
+    # Step 2: build C
+    C = np.zeros((R, R + 1))
+
+    for i in range(R):
+        for j in range(R):
+            if j <= i:
+                C[i, j] = l_vals[j]
+            else:
+                d_ij = compute_d_ij(l_vals[i], l_vals[j])
+                C[i, j] = max(d_ij, r_values[i])
+
+        # Special last column: j = R
+        C[i, R] = r_values[i]
+
+    return C, l_vals
 
 
-x, val = solve_minimax_lp(C_3)
+
+# def generate_rp_grid(eps=1e-6):
+#     part1 = np.arange(0.7, 0.8 + 1e-12, 0.005)
+#     part2 = np.arange(0.8 + 0.01, 1.0 - eps + 1e-12, 0.01)
+#     return np.concatenate([part1, part2])
+#
+# r_vals = generate_rp_grid()
+# print(r_vals)
+
+
+r_vals = [0.7, 0.705, 0.71, 0.717, 0.725, 0.732, 0.74, 0.75, 0.77, 0.785, 0.8, 0.9]
+#
+C, l_vals = build_C(r_vals)
+
+print("l_p values:", l_vals)
+print("C matrix:\n", C)
+#
+#
+# C_2 = [
+#     [0.746, 0.941, 0.8719, 0.819, 0.721, 0.7, 0.7],
+#     [0.746, 0.71,  0.919, 0.857, 0.738, 0.71, 0.71],
+#     [0.746, 0.71,  0.657,   0.92, 0.768, 0.725, 0.725],
+#     [0.746, 0.71, 0.657, 0.6, 0.7806, 0.74, 0.74],
+#     [0.746, 0.71, 0.657, 0.6, 0.416, 0.83, 0.8],
+#     [0.746, 0.71, 0.657, 0.6, 0.416, 0.28, 0.85],
+# ]
+#
+# C_3 = [
+#     [0.746, 0.941, 0.8719, 0.819, 0.76,  0.721, 0.7],
+#     [0.746, 0.71,  0.919, 0.857, 0.786, 0.738, 0.71],
+#     [0.746, 0.71,  0.657, 0.92, 0.829,  0.768, 0.725],
+#     [0.746, 0.71, 0.657, 0.6, 0.884, 0.7806, 0.74],
+#     [0.746, 0.71, 0.657, 0.6, 0.507, 0.886, 0.77],
+#     [0.746, 0.71, 0.657, 0.6, 0.507, 0.416, 0.8],
+# ]
+#
+#
+x, val = solve_minimax_lp(C)
 
 print("x =", x)
 print("min max value =", val)
+
+
+
+
